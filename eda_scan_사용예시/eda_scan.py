@@ -1,283 +1,413 @@
-from pathlib import Path
+"""초보자도 빠르게 사용할 수 있는 데이터 탐색(EDA) 도구.
+
+`quick_scan()`은 DataFrame 하나를 분석하고, `scan_directory()`는 폴더 안의
+Parquet 파일을 차례로 분석합니다. Markdown 보고서에는 표와 그래프 이미지가
+포함되며, Jupyter에서는 그래프도 셀 출력에 표시됩니다.
+"""
+
+from __future__ import annotations
+
 import math
+import re
+from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
 
 
-# =====================================================================
-# 1. 파일 입출력 (경로 조회 / 리포트 저장)
-# =====================================================================
-
 def list_raw_files(
-    dir_path: str | Path = "./outputs/data/raw/job_platform",
-    pattern: str = "*",
+    dir_path: str | Path,
+    pattern: str = "*.parquet",
     recursive: bool = False,
     sort_by_name: bool = True,
 ) -> list[str]:
-    """폴더 내 파일명 목록을 반환합니다."""
-    target_dir = Path(dir_path)
+    """폴더 안에서 패턴에 맞는 파일 이름을 반환합니다."""
+    folder = Path(dir_path)
+    if not folder.exists():
+        raise FileNotFoundError(f"폴더를 찾을 수 없습니다: {folder}")
+    if not folder.is_dir():
+        raise NotADirectoryError(f"폴더 경로가 아닙니다: {folder}")
 
-    # 잘못된 경로를 조기에 걸러 뒤쪽 로직의 오류를 방지
-    if not target_dir.exists():
-        raise FileNotFoundError(f"경로가 존재하지 않습니다: {target_dir}")
-    if not target_dir.is_dir():
-        raise NotADirectoryError(f"디렉터리가 아닙니다: {target_dir}")
-
-    iterator = target_dir.rglob(pattern) if recursive else target_dir.glob(pattern)
-    files = [p.name for p in iterator if p.is_file()]
-
-    return sorted(files) if sort_by_name else files
+    candidates = folder.rglob(pattern) if recursive else folder.glob(pattern)
+    paths = [path for path in candidates if path.is_file()]
+    if sort_by_name:
+        paths.sort(key=lambda path: path.name.lower())
+    return [path.name for path in paths]
 
 
 def save_markdown_report(markdown_text: str, output_path: str | Path) -> None:
-    """Markdown 문자열을 파일로 저장합니다."""
+    """Markdown 보고서를 UTF-8 파일로 저장합니다."""
     path = Path(output_path)
-    path.parent.mkdir(parents=True, exist_ok=True)  # 저장 폴더가 없어도 자동 생성
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(markdown_text, encoding="utf-8")
 
 
-def _extract_stem(source_name: str | Path | None) -> str | None:
-    """파일명에서 첫 번째 '.' 앞부분(stem)만 추출합니다."""
-    if not source_name:
-        return None
-    return Path(source_name).name.split(".", 1)[0]
+def summarize_duplicates(data: pd.DataFrame) -> int:
+    """완전히 같은 행의 개수를 반환합니다."""
+    return int(data.duplicated().sum())
 
 
-# =====================================================================
-# 2. 데이터 요약 및 이상 신호 감지
-# =====================================================================
-
-def summarize_columns(df: pd.DataFrame, top_cat: int = 5) -> pd.DataFrame:
-    """컬럼별 타입, 결측 비율, 고유값 수, 대표 요약값을 계산합니다."""
+def summarize_columns(data: pd.DataFrame, top_cat: int = 5) -> pd.DataFrame:
+    """컬럼마다 자료형, 결측, 고유값 수와 간단한 예시를 정리합니다."""
     rows = []
-    n_rows = len(df)
+    row_count = len(data)
 
-    for col in df.columns:
-        s = df[col]
-        null_cnt = int(s.isna().sum())
-        null_pct = round(null_cnt / n_rows * 100, 1) if n_rows > 0 else 0.0
-        nunique = int(s.nunique(dropna=True))
-
+    for column in data.columns:
+        series = data[column]
+        unique_count = int(series.nunique(dropna=True))
         row = {
-            "column": col,
-            "dtype": str(s.dtype),
-            "null_cnt": null_cnt,
-            "null_%": null_pct,
-            "nunique": nunique,
-            "min": None,
-            "median": None,
-            "max": None,
-            "samples": None,
+            "컬럼": column,
+            "자료형": str(series.dtype),
+            "결측 수": int(series.isna().sum()),
+            "결측 비율(%)": round(float(series.isna().mean() * 100), 2)
+            if row_count else 0.0,
+            "고유값 수": unique_count,
+            "예시 값": "",
         }
 
-        # 수치형은 분포 범위(min/median/max), 범주형은 소수 고유값 샘플만 기록
-        if pd.api.types.is_numeric_dtype(s):
-            row["min"] = s.min()
-            row["median"] = s.median()
-            row["max"] = s.max()
-        elif 0 < nunique <= top_cat:
-            row["samples"] = ", ".join(map(str, s.dropna().unique()[:top_cat]))
+        if pd.api.types.is_numeric_dtype(series):
+            numeric = pd.to_numeric(series, errors="coerce").replace(
+                [np.inf, -np.inf], np.nan
+            ).dropna()
+            if not numeric.empty:
+                row["예시 값"] = ", ".join(
+                    str(value) for value in numeric.head(top_cat).tolist()
+                )
+        elif 0 < unique_count <= top_cat:
+            examples = series.dropna().drop_duplicates().head(top_cat).tolist()
+            row["예시 값"] = ", ".join(str(value) for value in examples)
 
         rows.append(row)
 
     return pd.DataFrame(rows)
 
 
+def summarize_numeric_columns(data: pd.DataFrame) -> pd.DataFrame:
+    """수치형 컬럼의 주요 통계와 0의 비율을 계산합니다."""
+    numeric = data.select_dtypes(include="number").replace(
+        [np.inf, -np.inf], np.nan
+    )
+    if numeric.empty:
+        return pd.DataFrame()
+
+    result = numeric.describe().T
+    result.insert(0, "컬럼", result.index.astype(str))
+    result["0 비율(%)"] = (numeric.eq(0).mean() * 100).round(2)
+    result.index.name = None
+    return result.reset_index(drop=True)
+
+
+def find_iqr_outlier_candidates(data: pd.DataFrame) -> pd.DataFrame:
+    """IQR 기준으로 추가 확인이 필요한 값의 개수와 경계를 계산합니다."""
+    numeric = data.select_dtypes(include="number").replace(
+        [np.inf, -np.inf], np.nan
+    )
+    rows = []
+
+    for column in numeric.columns:
+        values = numeric[column].dropna()
+        if values.empty:
+            continue
+        q1, q3 = values.quantile([0.25, 0.75])
+        spread = q3 - q1
+        lower = q1 - 1.5 * spread
+        upper = q3 + 1.5 * spread
+        candidates = values.lt(lower) | values.gt(upper)
+        rows.append({
+            "컬럼": str(column),
+            "확인 하한": lower,
+            "확인 상한": upper,
+            "후보 수": int(candidates.sum()),
+            "후보 비율(%)": round(float(candidates.mean() * 100), 2),
+            "관측 최솟값": values.min(),
+            "관측 최댓값": values.max(),
+        })
+
+    return pd.DataFrame(rows)
+
+
+def summarize_categorical_columns(
+    data: pd.DataFrame,
+    max_unique: int = 20,
+) -> dict[str, pd.DataFrame]:
+    """고유값 종류가 적은 문자·범주형 컬럼의 빈도와 비율을 계산합니다."""
+    categorical = data.select_dtypes(
+        include=["object", "string", "category", "bool"]
+    )
+    summaries = {}
+
+    for column in categorical.columns:
+        if data[column].nunique(dropna=False) > max_unique:
+            continue
+        counts = data[column].value_counts(dropna=False)
+        ratio = (counts / len(data) * 100).round(2) if len(data) else counts
+        summaries[str(column)] = pd.DataFrame({"건수": counts, "비율(%)": ratio})
+
+    return summaries
+
+
 def detect_scan_signals(
-    df: pd.DataFrame,
+    data: pd.DataFrame,
     summary_df: pd.DataFrame,
     high_null_pct: float = 20.0,
 ) -> list[dict[str, str]]:
-    """우선 탐색할 만한 단순 이상/특이 신호를 컬럼별로 모읍니다."""
+    """결측이 많거나 값이 하나뿐인 컬럼 등 확인할 신호를 찾습니다."""
     signals = []
-
-    for _, item in summary_df.iterrows():
-        col = item["column"]
-        s = df[col]
+    for _, row in summary_df.iterrows():
+        name = row["컬럼"]
         reasons = []
+        if row["고유값 수"] <= 1:
+            reasons.append("값이 하나뿐임")
+        if row["결측 비율(%)"] >= high_null_pct:
+            reasons.append(f"결측 비율이 {high_null_pct:g}% 이상")
 
-        if item["nunique"] <= 1:
-            reasons.append("단일값(고정)")
-        if item["null_%"] >= high_null_pct:
-            reasons.append(f"결측많음(>={high_null_pct}%)")
-        if pd.api.types.is_numeric_dtype(s) and (s < 0).any():
-            reasons.append("음수존재")
-
+        series = data[name]
+        if pd.api.types.is_numeric_dtype(series):
+            below_zero = (series < 0).fillna(False).any()
+            if below_zero:
+                reasons.append("음수 값 포함")
         if reasons:
-            signals.append({
-                "column": col,
-                "dtype": item["dtype"],
-                "note": ", ".join(reasons),
-            })
-
+            signals.append({"컬럼": name, "내용": ", ".join(reasons)})
     return signals
 
 
-# =====================================================================
-# 3. Markdown 리포트 조립 및 출력
-# =====================================================================
-
-def _format_cell(val) -> str:
-    """Markdown 표가 깨지지 않도록 결측값과 특수문자('|', 줄바꿈)를 정리합니다."""
-    if pd.isna(val):
+def _safe_cell(value) -> str:
+    """Markdown 표에서 결측값과 줄바꿈을 안전하게 표시합니다."""
+    if value is None or value is pd.NA:
         return "-"
-    return str(val).replace("|", "\\|").replace("\n", " ")
+    try:
+        missing = pd.isna(value)
+        if isinstance(missing, (bool, np.bool_)) and missing:
+            return "-"
+    except (TypeError, ValueError):
+        pass
+    return str(value).replace("|", "\\|").replace("\n", " ")
 
 
-def _render_overview_section(df: pd.DataFrame, file_stem: str | None) -> list[str]:
-    """1. 기본 구조 섹션을 생성합니다."""
-    dup_cnt = summarize_duplicates(df)
-    lines = ["## 1. 기본 구조"]
-    if file_stem:
-        lines.append(f"- **테이블:** `{file_stem}`")
-    lines.extend([
-        f"- **크기:** `{df.shape[0]:,}`행 × `{df.shape[1]}`열",
-        f"- **중복 행 수:** `{dup_cnt:,}`개",
-    ])
-    return lines
+def _markdown_table(frame: pd.DataFrame, include_index: bool = False) -> str:
+    """데이터프레임을 Markdown 표로 바꾸고 표 작성 도구 오류를 안내합니다."""
+    try:
+        return frame.to_markdown(index=include_index)
+    except ImportError as error:
+        raise ImportError(
+            "Markdown 표를 만들려면 tabulate가 필요합니다. "
+            "노트북에서 `%pip install tabulate`를 실행하세요."
+        ) from error
 
 
-def _render_sample_rows_section(
-    df: pd.DataFrame,
-    n_samples: int = 5,
-    random_state: int = 42,
-) -> list[str]:
-    """2. 샘플 데이터(랜덤 N행) Markdown 표를 생성합니다."""
-    sample_n = min(n_samples, len(df))
-    lines = [f"## 2. 샘플 데이터 (랜덤 {sample_n}행)"]
-
-    if df.empty or sample_n <= 0:
-        lines.append("- 샘플로 표시할 행이 없습니다.")
-        return lines
-
-    # 매번 같은 샘플을 보도록 random_state를 고정
-    sampled_df = df.sample(n=sample_n, random_state=random_state)
-    headers = [str(col) for col in sampled_df.columns]
-
-    lines.append("| " + " | ".join(headers) + " |")
-    lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
-
-    for _, row in sampled_df.iterrows():
-        cells = [_format_cell(row[col]) for col in sampled_df.columns]
-        lines.append("| " + " | ".join(cells) + " |")
-
-    return lines
-
-
-def _render_summary_table(summary_df: pd.DataFrame) -> list[str]:
-    """3. 컬럼 요약 Markdown 표를 생성합니다."""
-    headers = [
-        "column", "dtype", "null_cnt", "null_%",
-        "nunique", "min", "median", "max", "samples",
-    ]
-    lines = [
-        "## 3. 컬럼 요약",
-        "| " + " | ".join(headers) + " |",
-        "| " + " | ".join(["---"] * len(headers)) + " |",
-    ]
-    for _, row in summary_df[headers].iterrows():
-        cells = [_format_cell(row[h]) for h in headers]
-        lines.append("| " + " | ".join(cells) + " |")
-    return lines
-
-
-def _render_signals_section(signals: list[dict[str, str]]) -> list[str]:
-    """4. 우선 탐색 후보 메모 섹션을 생성합니다."""
-    lines = ["## 4. 우선 탐색 후보 메모"]
-    if not signals:
-        lines.append("- 눈에 띄는 단순 이상 신호 없음 → 컬럼 간 관계/시간 추이부터 탐색 추천")
-        return lines
-
-    for sig in signals:
-        lines.append(f"- **`{sig['column']}`** (`{sig['dtype']}`) → {sig['note']}")
-    return lines
-
-
-def _render_detailed_eda_sections(df: pd.DataFrame) -> list[list[str]]:
-    """상세 수치 통계, IQR 후보, 범주형 빈도 섹션을 리포트에 추가합니다."""
-    sections = []
-
-    numeric_summary = summarize_numeric_columns(df)
-    if not numeric_summary.empty:
-        sections.append([
-            "## 5. 수치형 컬럼 기술 통계",
-            numeric_summary.to_markdown(index=True),
-        ])
-
-    outlier_summary = find_iqr_outlier_candidates(df)
-    if not outlier_summary.empty:
-        sections.append([
-            "## 6. IQR 기준 이상치 후보",
-            "이 결과는 확인할 값 후보이며, 그 자체로 데이터 오류를 뜻하지 않습니다.",
-            outlier_summary.to_markdown(index=True),
-        ])
-
-    categorical_summaries = summarize_categorical_columns(df)
-    if categorical_summaries:
-        category_lines = ["## 7. 범주형 컬럼 값별 분포"]
-        for column, distribution in categorical_summaries.items():
-            category_lines.extend([
-                f"### `{column}`",
-                distribution.to_markdown(index=True),
-            ])
-        sections.append(category_lines)
-
-    return sections
-
-
-def build_scan_report(
-    df: pd.DataFrame,
+def _render_report(
+    data: pd.DataFrame,
     summary_df: pd.DataFrame,
     signals: list[dict[str, str]],
-    source_name: str | Path | None = None,
+    source_name: str | Path | None,
+    n_samples: int,
+    random_state: int,
     title: str | None = None,
-    n_samples: int = 5,
-    random_state: int = 42,
+    plot_links: list[tuple[str, str]] | None = None,
 ) -> str:
-    """개별 섹션을 합쳐 최종 Markdown 리포트 문자열을 만듭니다."""
-    file_stem = _extract_stem(source_name)
-    report_title = title or (
-        f"데이터 구조 스캔 리포트 (`{file_stem}`)"
-        if file_stem
-        else "데이터 구조 스캔 리포트"
-    )
-
+    """표와 설명을 사용해 번호 없는 Markdown 보고서를 만듭니다."""
+    report_title = title or (Path(source_name).stem if source_name else "데이터")
     sections = [
-        [f"# {report_title}"],
-        _render_overview_section(df, file_stem),
-        _render_sample_rows_section(df, n_samples=n_samples, random_state=random_state),
-        _render_summary_table(summary_df),
-        _render_signals_section(signals),
+        f"# {report_title} 데이터 탐색 보고서",
+        "## 데이터 구조\n"
+        f"- 행 수: **{len(data):,}개**\n"
+        f"- 열 수: **{data.shape[1]}개**\n"
+        f"- 중복 행: **{summarize_duplicates(data):,}개**",
     ]
-    sections.extend(_render_detailed_eda_sections(df))
-    return "\n\n".join("\n".join(sec) for sec in sections)
+
+    sample_count = min(max(n_samples, 0), len(data))
+    if sample_count:
+        sample = data.sample(n=sample_count, random_state=random_state)
+        sections.append(
+            f"## 데이터 미리보기\n\n{_markdown_table(sample, include_index=False)}"
+        )
+
+    if not summary_df.empty:
+        sections.append(f"## 컬럼별 요약\n\n{_markdown_table(summary_df)}")
+
+    if signals:
+        signal_df = pd.DataFrame(signals)
+        sections.append(
+            "## 확인할 내용\n\n" + _markdown_table(signal_df, include_index=False)
+        )
+
+    numeric_summary = summarize_numeric_columns(data)
+    if not numeric_summary.empty:
+        sections.append(
+            "## 수치 통계\n\n" + _markdown_table(numeric_summary, include_index=False)
+        )
+
+    outliers = find_iqr_outlier_candidates(data)
+    if not outliers.empty:
+        sections.append(
+            "## IQR 기준 확인 후보\n\n"
+            "아래 값은 오류 확정이 아니라 추가로 살펴볼 후보입니다.\n\n"
+            + _markdown_table(outliers, include_index=False)
+        )
+
+    categorical = summarize_categorical_columns(data)
+    if categorical:
+        lines = ["## 범주형 값 분포"]
+        for column, distribution in categorical.items():
+            lines.extend([f"### {column}", _markdown_table(distribution)])
+        sections.append("\n\n".join(lines))
+
+    if plot_links:
+        lines = ["## 분포 그래프"]
+        for label, image_path in plot_links:
+            lines.extend([f"### {label}", f"![{label}]({image_path})"])
+        sections.append("\n\n".join(lines))
+
+    return "\n\n".join(sections)
 
 
-def display_report(report: str, as_markdown: bool = True) -> None:
-    """Jupyter 환경이면 Markdown으로, 일반 터미널이면 텍스트로 출력합니다."""
+def _prepare_plotting():
+    """그래프 도구를 불러오고 한글 글꼴 설정을 시도합니다."""
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as error:
+        raise ImportError(
+            "그래프를 그리려면 matplotlib가 필요합니다. "
+            "노트북에서 `%pip install matplotlib`을 실행하세요."
+        ) from error
+    try:
+        import koreanize_matplotlib  # noqa: F401
+    except ImportError:
+        pass
+    return plt
+
+
+def _draw_grid(
+    columns: list[str],
+    series_by_column: dict[str, pd.Series],
+    title: str,
+    kind_by_column: dict[str, str],
+    bins_by_column: dict | None = None,
+):
+    """컬럼별 분포를 최대 두 열로 배치한 그래프로 만듭니다."""
+    if not columns:
+        return None
+
+    plt = _prepare_plotting()
+    column_count = min(2, len(columns))
+    row_count = math.ceil(len(columns) / column_count)
+    figure, axes = plt.subplots(
+        row_count,
+        column_count,
+        figsize=(6 * column_count, 4 * row_count),
+        squeeze=False,
+    )
+    bins_by_column = bins_by_column or {}
+
+    for axis, column in zip(axes.flat, columns):
+        values = series_by_column[column].dropna()
+        if kind_by_column[column] == "bar":
+            counts = values.value_counts().sort_index()
+            axis.bar(counts.index.astype(str), counts.values, color="#4C78A8")
+            axis.set_xlabel("값")
+        else:
+            axis.hist(
+                values,
+                bins=bins_by_column.get(column, "auto"),
+                color="#4C78A8",
+                edgecolor="white",
+            )
+            axis.set_xlabel("값의 구간")
+        axis.set_title(str(column), fontsize=11, pad=10)
+        axis.set_ylabel("행 수")
+        axis.grid(axis="y", alpha=0.22)
+
+    for axis in list(axes.flat)[len(columns):]:
+        axis.set_visible(False)
+    figure.suptitle(title, fontsize=14, fontweight="bold", y=0.99)
+    figure.tight_layout(rect=(0, 0, 1, 0.95))
+    return figure
+
+
+def _make_distribution_figures(
+    data: pd.DataFrame,
+    max_categories: int = 12,
+    bins_by_column: dict | None = None,
+) -> list[tuple[str, str, object]]:
+    """표시하거나 Markdown에 첨부할 분포 그래프를 만듭니다."""
+    figures = []
+    integer_data = data.select_dtypes(include=["integer"])
+    integer_data = integer_data.replace([np.inf, -np.inf], np.nan)
+    integer_columns = [
+        column for column in integer_data.columns
+        if integer_data[column].nunique(dropna=True) > 1
+    ]
+    if integer_columns:
+        integer_kinds = {
+            column: (
+                "bar"
+                if integer_data[column].nunique(dropna=True) <= max_categories
+                else "hist"
+            )
+            for column in integer_columns
+        }
+        figure = _draw_grid(
+            integer_columns,
+            {column: integer_data[column] for column in integer_columns},
+            "정수형 컬럼 분포",
+            integer_kinds,
+            bins_by_column,
+        )
+        if figure is not None:
+            figures.append(("정수형 컬럼", "integer_distributions.png", figure))
+
+    float_data = data.select_dtypes(include=["floating"])
+    float_data = float_data.replace([np.inf, -np.inf], np.nan)
+    float_columns = [
+        column for column in float_data.columns
+        if float_data[column].nunique(dropna=True) > 1
+    ]
+    if float_columns:
+        figure = _draw_grid(
+            float_columns,
+            {column: float_data[column] for column in float_columns},
+            "실수형 컬럼 분포",
+            {column: "hist" for column in float_columns},
+            bins_by_column,
+        )
+        if figure is not None:
+            figures.append(("실수형 컬럼", "float_distributions.png", figure))
+
+    return figures
+
+
+def _save_plot_images(
+    figures: list[tuple[str, str, object]],
+    report_path: Path,
+) -> list[tuple[str, str]]:
+    """그래프 PNG를 보고서 옆의 전용 폴더에 저장하고 Markdown 링크를 만듭니다."""
+    if not figures:
+        return []
+    assets_dir = report_path.parent / f"{report_path.stem}_assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    links = []
+
+    for label, filename, figure in figures:
+        image_path = assets_dir / filename
+        figure.savefig(image_path, dpi=160, bbox_inches="tight")
+        relative = image_path.relative_to(report_path.parent).as_posix()
+        links.append((label, quote(relative, safe="/_- .".replace(" ", ""))))
+
+    return links
+
+
+def _display_report(markdown_text: str, as_markdown: bool = True) -> None:
+    """Jupyter에서는 보고서를 Markdown으로, 그 외에는 텍스트로 출력합니다."""
     if as_markdown:
         try:
             from IPython.display import Markdown, display
-            display(Markdown(report))
+            display(Markdown(markdown_text))
             return
         except ImportError:
             pass
-    print(report)
+    print(markdown_text)
 
-
-def _display_markdown_heading(text: str) -> None:
-    """노트북 출력에서 그래프 묶음의 제목을 Markdown으로 표시합니다."""
-    try:
-        from IPython.display import Markdown, display
-        display(Markdown(text))
-    except ImportError:
-        print(text.replace("#", "").strip())
-
-
-# =====================================================================
-# 4. 실행 진입점 (단일 DataFrame / 폴더 일괄 스캔)
-# =====================================================================
 
 def quick_scan(
     df: pd.DataFrame,
@@ -293,39 +423,71 @@ def quick_scan(
     max_categories: int = 12,
     bins_by_column: dict | None = None,
 ) -> str:
-    """DataFrame 1개를 상세 분석하고 리포트와 선택적 그래프를 표시합니다."""
-    summary_df = summarize_columns(df, top_cat=top_cat)
-    signals = detect_scan_signals(df, summary_df, high_null_pct=high_null_pct)
-    report = build_scan_report(
-        df,
-        summary_df,
-        signals,
-        source_name=source_name,
-        title=title,
-        n_samples=n_samples,
-        random_state=random_state,
+    """DataFrame 하나를 분석해 보고서를 표시하고 필요한 파일로 저장합니다.
+
+    Markdown 경로를 지정하면 그래프 PNG와 이미지 링크가 함께 저장됩니다.
+    `show_plots`는 그래프의 노트북 화면 표시 여부를 정합니다.
+    """
+    summary = summarize_columns(df, top_cat=top_cat)
+    signals = detect_scan_signals(df, summary, high_null_pct=high_null_pct)
+    report_path = Path(save_path) if save_path is not None else None
+    figures = (
+        _make_distribution_figures(
+            df,
+            max_categories=max_categories,
+            bins_by_column=bins_by_column,
+        )
+        if show_plots or report_path is not None
+        else []
     )
 
-    # 저장 경로가 지정된 경우에만 .md 파일로 기록
-    if save_path is not None:
-        save_markdown_report(report, save_path)
+    plot_links = _save_plot_images(figures, report_path) if report_path else []
+    report = _render_report(
+        df,
+        summary,
+        signals,
+        source_name=source_name,
+        n_samples=n_samples,
+        random_state=random_state,
+        title=title,
+        plot_links=plot_links,
+    )
 
-    display_report(report, as_markdown=as_markdown_display)
-    if show_plots:
-        _display_markdown_heading("## 8. 분포 그래프")
-        _display_markdown_heading("### 이산형 수치 컬럼")
-        plot_discrete_distributions(
-            df,
-            bins_by_column=bins_by_column,
-            max_categories=max_categories,
-        )
-        _display_markdown_heading("### 연속형 수치 컬럼")
-        plot_continuous_distributions(df)
+    if report_path is not None:
+        save_markdown_report(report, report_path)
+
+    # 실행 화면에서는 상대 경로 이미지가 깨지지 않도록 그래프를 아래에서 따로 표시합니다.
+    screen_report = _render_report(
+        df,
+        summary,
+        signals,
+        source_name=source_name,
+        n_samples=n_samples,
+        random_state=random_state,
+        title=title,
+    )
+    _display_report(screen_report, as_markdown=as_markdown_display)
+
+    if show_plots and figures:
+        plt = _prepare_plotting()
+        try:
+            from IPython.display import display
+            for _, _, figure in figures:
+                display(figure)
+        except ImportError:
+            plt.show()
+        finally:
+            for _, _, figure in figures:
+                plt.close(figure)
+    else:
+        for _, _, figure in figures:
+            _prepare_plotting().close(figure)
+
     return report
 
 
 def scan_directory(
-    dir_path: str,
+    dir_path: str | Path,
     report_dir: str | Path | None = None,
     pattern: str = "*.parquet",
     top_cat: int = 5,
@@ -333,231 +495,39 @@ def scan_directory(
     n_samples: int = 5,
     random_state: int = 42,
     as_markdown_display: bool = True,
-    show_plots: bool = False,
+    show_plots: bool = True,
     max_categories: int = 12,
     bins_by_column: dict | None = None,
 ) -> None:
-    """폴더 내 파일별 상세 리포트를 출력/저장합니다.
+    """폴더의 Parquet 파일을 각각 분석하고 보고서와 그래프를 저장합니다."""
+    folder = Path(dir_path)
+    files = list_raw_files(folder, pattern=pattern)
+    if not files:
+        return
 
-    수치 통계, IQR 이상치 후보, 범주형 분포는 항상 포함합니다.
-    파일이 많을 때 그래프가 과도하게 늘어나지 않도록 그래프 표시는 기본적으로 꺼져 있습니다.
-    """
-    raw_dir = Path(dir_path)
-    file_names = list_raw_files(raw_dir, pattern=pattern)
+    output_dir = Path(report_dir) if report_dir is not None else None
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
 
-    for name in file_names:
-        stem = _extract_stem(name)
-        df = pd.read_parquet(raw_dir / name)
-
-        # report_dir이 전달된 경우에만 .md 리포트 파일 경로를 생성
-        save_path = (
-            Path(report_dir) / f"{stem}_scan.md"
-            if report_dir is not None and stem is not None
-            else None
+    for filename in files:
+        data = pd.read_parquet(folder / filename)
+        report_path = (
+            output_dir / f"{Path(filename).stem}_scan.md"
+            if output_dir is not None else None
         )
-
         quick_scan(
-            df,
-            source_name=name,
+            data,
+            source_name=filename,
             top_cat=top_cat,
             high_null_pct=high_null_pct,
             n_samples=n_samples,
             random_state=random_state,
-            save_path=save_path,
+            save_path=report_path,
             as_markdown_display=as_markdown_display,
             show_plots=show_plots,
             max_categories=max_categories,
             bins_by_column=bins_by_column,
         )
-
-# =====================================================================
-# 5. 상세 EDA 요약 및 시각화
-# =====================================================================
-
-def summarize_duplicates(data: pd.DataFrame) -> int:
-    """완전히 같은 값으로 이루어진 중복 행 수를 반환합니다."""
-    return int(data.duplicated().sum())
-
-
-def summarize_numeric_columns(data: pd.DataFrame) -> pd.DataFrame:
-    """수치형 컬럼의 기술 통계와 0인 값의 비율을 계산합니다."""
-    numeric = data.select_dtypes(include="number").replace([np.inf, -np.inf], np.nan)
-    if numeric.empty:
-        return pd.DataFrame()
-
-    summary = numeric.describe().T
-    summary["0 비율(%)"] = (numeric.eq(0).mean() * 100).round(2)
-    return summary
-
-
-def find_iqr_outlier_candidates(data: pd.DataFrame) -> pd.DataFrame:
-    """IQR 기준으로 각 수치형 컬럼의 이상치 후보 범위와 개수를 계산합니다.
-
-    IQR은 3사분위수(Q3)와 1사분위수(Q1)의 차이입니다.
-    Q1 - 1.5*IQR보다 작거나 Q3 + 1.5*IQR보다 큰 값은 확인 후보로 표시합니다.
-    이 표시는 데이터 오류 판정이 아닙니다.
-    """
-    numeric = data.select_dtypes(include="number").replace([np.inf, -np.inf], np.nan)
-    candidates = []
-
-    for column in numeric.columns:
-        values = numeric[column].dropna()
-        if values.empty:
-            continue
-
-        q1, q3 = values.quantile([0.25, 0.75])
-        iqr = q3 - q1
-        lower = q1 - 1.5 * iqr
-        upper = q3 + 1.5 * iqr
-        is_candidate = values.lt(lower) | values.gt(upper)
-        candidates.append({
-            "컬럼": column,
-            "IQR 하한": lower,
-            "IQR 상한": upper,
-            "이상치 후보 수": int(is_candidate.sum()),
-            "이상치 후보 비율(%)": round(float(is_candidate.mean() * 100), 2),
-            "관측 최솟값": values.min(),
-            "관측 최댓값": values.max(),
-        })
-
-    if not candidates:
-        return pd.DataFrame()
-    return pd.DataFrame(candidates).set_index("컬럼")
-
-
-def summarize_categorical_columns(
-    data: pd.DataFrame,
-    max_unique: int = 20,
-) -> dict[str, pd.DataFrame]:
-    """종류가 적은 문자/범주형 컬럼의 값별 건수와 비율을 반환합니다."""
-    categorical = data.select_dtypes(include=["object", "string", "category", "bool"])
-    summaries = {}
-
-    for column in categorical.columns:
-        if data[column].nunique(dropna=False) > max_unique:
-            continue
-        counts = data[column].value_counts(dropna=False)
-        ratio = (counts / len(data) * 100).round(2) if len(data) else counts.astype(float)
-        summaries[str(column)] = pd.DataFrame({"건수": counts, "비율(%)": ratio})
-
-    return summaries
-
-
-def _display_eda_item(item) -> None:
-    """Jupyter에서는 결과를 표시하고, 일반 Python에서는 텍스트로 출력합니다."""
-    try:
-        from IPython.display import display
-        display(item)
-    except ImportError:
-        print(item)
-
-
-def _prepare_plotting():
-    """시각화 패키지를 불러오고, 설치되어 있으면 한글 글꼴을 설정합니다."""
-    try:
-        import matplotlib.pyplot as plt
-    except ImportError as error:
-        raise ImportError(
-            "그래프 기능에는 matplotlib가 필요합니다. "
-            "노트북에서 `%pip install matplotlib`을 실행하세요."
-        ) from error
-
-    try:
-        import koreanize_matplotlib  # noqa: F401
-    except ImportError:
-        pass
-    return plt
-
-
-def _plot_grid(data: pd.DataFrame, columns: list, plot_one, title: str) -> None:
-    """여러 컬럼 그래프를 최대 3열의 격자로 표시합니다."""
-    if not columns:
-        return
-
-    plt = _prepare_plotting()
-    column_count = min(3, len(columns))
-    row_count = math.ceil(len(columns) / column_count)
-    figure, axes = plt.subplots(
-        row_count,
-        column_count,
-        figsize=(5 * column_count, 4 * row_count),
-        squeeze=False,
-    )
-    try:
-        for axis, column in zip(axes.flat, columns):
-            plot_one(axis, data[column], column)
-        for axis in list(axes.flat)[len(columns):]:
-            axis.set_visible(False)
-        figure.suptitle(title, y=0.99, fontsize=14, fontweight="bold")
-        figure.tight_layout(rect=(0, 0, 1, 0.94))
-        _display_eda_item(figure)
-    finally:
-        plt.close(figure)
-
-
-def plot_discrete_distributions(
-    data: pd.DataFrame,
-    bins_by_column: dict | None = None,
-    max_categories: int = 12,
-) -> None:
-    """정수형 컬럼은 종류 수에 따라 막대그래프 또는 히스토그램으로 표시합니다."""
-    discrete = data.select_dtypes(include=["integer"])
-    discrete = discrete.replace([np.inf, -np.inf], np.nan)
-    discrete = discrete.loc[:, discrete.nunique(dropna=True).gt(1)]
-    if discrete.empty:
-        _display_eda_item("그래프로 표시할 정수형 컬럼이 없습니다.")
-        return
-
-    bins_by_column = bins_by_column or {}
-    category_counts = discrete.nunique(dropna=True)
-    bar_columns = category_counts[category_counts <= max_categories].index.tolist()
-    histogram_columns = category_counts[category_counts > max_categories].index.tolist()
-
-    def draw_bars(axis, series, column):
-        counts = series.dropna().value_counts().sort_index()
-        axis.bar(counts.index.astype(str), counts.values, edgecolor="white")
-        axis.set_xlabel("관측값")
-        axis.set_ylabel("건수")
-        axis.grid(axis="y", alpha=0.25)
-        axis.set_title(str(column))
-
-    def draw_histogram(axis, series, column):
-        axis.hist(series.dropna(), bins=bins_by_column.get(column, "auto"), edgecolor="white")
-        axis.set_xlabel("값의 구간")
-        axis.set_ylabel("건수")
-        axis.grid(axis="y", alpha=0.25)
-        axis.set_title(str(column))
-
-    _plot_grid(discrete, bar_columns, draw_bars, "종류가 적은 정수형 값의 빈도")
-    _plot_grid(discrete, histogram_columns, draw_histogram, "정수형 값의 구간별 빈도")
-
-
-def plot_continuous_distributions(data: pd.DataFrame) -> None:
-    """실수형 컬럼의 분포를 바이올린 그래프로 표시합니다."""
-    continuous = data.select_dtypes(include=["floating"])
-    continuous = continuous.replace([np.inf, -np.inf], np.nan)
-    columns = [
-        column for column in continuous.columns
-        if continuous[column].nunique(dropna=True) > 1
-    ]
-    if not columns:
-        _display_eda_item("그래프로 표시할 연속형 실수 컬럼이 없습니다.")
-        return
-
-    def draw_violin(axis, series, column):
-        values = series.dropna().to_numpy(dtype=float)
-        if len(values) >= 2:
-            axis.violinplot(values, showmedians=True)
-            axis.set_xticks([])
-            axis.set_ylabel("값")
-            axis.grid(axis="y", alpha=0.25)
-        else:
-            axis.text(0.5, 0.5, "표시할 값이 부족합니다.", ha="center", va="center")
-            axis.set_xticks([])
-            axis.set_yticks([])
-        axis.set_title(str(column))
-
-    _plot_grid(continuous, columns, draw_violin, "실수형 컬럼의 분포")
 
 
 def explore_data(
@@ -568,16 +538,12 @@ def explore_data(
     show_plots: bool = True,
     **scan_options,
 ) -> str:
-    """상세 리포트와 선택적 그래프를 표시하는 편리한 별칭입니다.
-
-    `scan_options`에는 `quick_scan()`이 받는 설정(예: `save_path`, `n_samples`)을
-    전달할 수 있습니다. 반환값은 기존 `quick_scan()`과 같은 Markdown 리포트입니다.
-    """
+    """DataFrame을 간단히 탐색하는 편의 함수입니다."""
     return quick_scan(
         data,
         source_name=name,
-        show_plots=show_plots,
         max_categories=max_categories,
         bins_by_column=bins_by_column,
+        show_plots=show_plots,
         **scan_options,
     )
