@@ -5,7 +5,7 @@
 ## 파일 설명
 
 - `eda_scan.py`: 결측값, 중복, 수치 통계, 범주형 빈도와 IQR 확인 후보를 정리하는 파이썬 도구입니다.
-- `eda_job_platform.ipynb`: 초보자가 순서대로 따라 실행할 수 있는 Jupyter 노트북입니다.
+- `example.ipynb`: 초보자가 순서대로 따라 실행할 수 있는 Jupyter 노트북입니다.
 
 두 파일은 같은 폴더에 두세요. 노트북이 `eda_scan.py`를 불러오기 때문입니다.
 
@@ -13,7 +13,7 @@
 
 1. 이 폴더를 컴퓨터에 다운로드하고 압축을 풉니다.
 2. Anaconda Navigator에서 Jupyter Notebook 또는 JupyterLab을 엽니다.
-3. 이 폴더로 이동해 `eda_job_platform.ipynb`를 엽니다.
+3. 이 폴더로 이동해 `example.ipynb`를 엽니다.
 4. 셀을 위에서부터 차례대로 클릭하고 `Shift + Enter`를 누릅니다.
 5. 노트북의 `DATA_DIR`을 내 Parquet 파일이 들어 있는 폴더로 바꿉니다.
 
