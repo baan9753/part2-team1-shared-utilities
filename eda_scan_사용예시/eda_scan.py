@@ -266,6 +266,15 @@ def display_report(report: str, as_markdown: bool = True) -> None:
     print(report)
 
 
+def _display_markdown_heading(text: str) -> None:
+    """노트북 출력에서 그래프 묶음의 제목을 Markdown으로 표시합니다."""
+    try:
+        from IPython.display import Markdown, display
+        display(Markdown(text))
+    except ImportError:
+        print(text.replace("#", "").strip())
+
+
 # =====================================================================
 # 4. 실행 진입점 (단일 DataFrame / 폴더 일괄 스캔)
 # =====================================================================
@@ -303,11 +312,14 @@ def quick_scan(
 
     display_report(report, as_markdown=as_markdown_display)
     if show_plots:
+        _display_markdown_heading("## 8. 분포 그래프")
+        _display_markdown_heading("### 이산형 수치 컬럼")
         plot_discrete_distributions(
             df,
             bins_by_column=bins_by_column,
             max_categories=max_categories,
         )
+        _display_markdown_heading("### 연속형 수치 컬럼")
         plot_continuous_distributions(df)
     return report
 
@@ -476,8 +488,8 @@ def _plot_grid(data: pd.DataFrame, columns: list, plot_one, title: str) -> None:
             plot_one(axis, data[column], column)
         for axis in list(axes.flat)[len(columns):]:
             axis.set_visible(False)
-        figure.suptitle(title)
-        figure.tight_layout()
+        figure.suptitle(title, y=0.99, fontsize=14, fontweight="bold")
+        figure.tight_layout(rect=(0, 0, 1, 0.94))
         _display_eda_item(figure)
     finally:
         plt.close(figure)

@@ -32,7 +32,9 @@
 - **CSV (`.csv`)**: 표 데이터를 한 줄씩 저장하는 보편적인 파일입니다. 스프레드시트나 메모장으로 열기 쉽습니다.
 - **Parquet (`.parquet`)**: 분석에 효율적이도록 저장하는 표 파일입니다. 큰 데이터에서 유용하며 일반 메모장으로 읽기 어렵습니다.
 
-`quick_scan()`과 `scan_directory()`는 기본 요약에 더해 수치 통계, 0 비율, IQR 이상치 후보, 범주형 빈도를 Markdown 보고서에 포함합니다. `quick_scan()`은 그래프도 기본 표시합니다. `scan_directory()`는 여러 파일의 그래프가 한꺼번에 많이 생기지 않도록 기본적으로 숨기며, `show_plots=True`를 추가하면 그래프를 표시합니다. 이 함수는 현재 Parquet 파일용입니다. CSV는 `pd.read_csv()`로 읽어 `quick_scan()` 또는 `explore_data()`에 전달하면 됩니다.
+`quick_scan()`과 `scan_directory()`는 기본 요약에 더해 수치 통계, 0 비율, IQR 이상치 후보, 범주형 빈도를 Markdown 보고서에 포함합니다. 그래프는 `분포 그래프` 아래에 `이산형 수치 컬럼`과 `연속형 수치 컬럼` 제목으로 나누어 표시합니다. `quick_scan()`은 그래프도 기본 표시합니다. `scan_directory()`는 여러 파일의 그래프가 한꺼번에 많이 생기지 않도록 기본적으로 숨기며, `show_plots=True`를 추가하면 그래프를 표시합니다. 이 함수는 현재 Parquet 파일용입니다. CSV는 `pd.read_csv()`로 읽어 `quick_scan()` 또는 `explore_data()`에 전달하면 됩니다.
+
+그래프는 Jupyter에서 실행한 셀 바로 아래에 표시됩니다. GitHub의 노트북 미리보기에서는 코드만 보이고 셀이 실행되지 않으므로, 그래프를 확인하려면 노트북을 Jupyter에서 열어 셀을 실행하세요.
 
 ## 경로 바꾸기
 
