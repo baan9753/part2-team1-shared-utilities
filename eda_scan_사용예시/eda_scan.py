@@ -207,9 +207,10 @@ def _render_report(
     plot_links: list[tuple[str, str]] | None = None,
 ) -> str:
     """표와 설명을 사용해 번호 없는 Markdown 보고서를 만듭니다."""
-    report_title = title or (Path(source_name).stem if source_name else "데이터")
+    default_name = Path(source_name).stem if source_name else "데이터"
+    report_title = title or f"{default_name} 데이터 탐색 보고서"
     sections = [
-        f"# {report_title} 데이터 탐색 보고서",
+        f"# {report_title}",
         "## 데이터 구조\n"
         f"- 행 수: **{len(data):,}개**\n"
         f"- 열 수: **{data.shape[1]}개**\n"
@@ -392,7 +393,7 @@ def _save_plot_images(
         image_path = assets_dir / filename
         figure.savefig(image_path, dpi=160, bbox_inches="tight")
         relative = image_path.relative_to(report_path.parent).as_posix()
-        links.append((label, quote(relative, safe="/_- .".replace(" ", ""))))
+        links.append((label, quote(relative, safe="/_-.")))
 
     return links
 
@@ -471,7 +472,8 @@ def quick_scan(
     if show_plots and figures:
         plt = _prepare_plotting()
         try:
-            from IPython.display import display
+            from IPython.display import Markdown, display
+            display(Markdown("## 분포 그래프"))
             for _, _, figure in figures:
                 display(figure)
         except ImportError:
