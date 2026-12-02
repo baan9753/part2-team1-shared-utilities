@@ -194,6 +194,38 @@ def _render_signals_section(signals: list[dict[str, str]]) -> list[str]:
     return lines
 
 
+def _render_detailed_eda_sections(df: pd.DataFrame) -> list[list[str]]:
+    """상세 수치 통계, IQR 후보, 범주형 빈도 섹션을 리포트에 추가합니다."""
+    sections = []
+
+    numeric_summary = summarize_numeric_columns(df)
+    if not numeric_summary.empty:
+        sections.append([
+            "## 5. 수치형 컬럼 기술 통계",
+            numeric_summary.to_markdown(index=True),
+        ])
+
+    outlier_summary = find_iqr_outlier_candidates(df)
+    if not outlier_summary.empty:
+        sections.append([
+            "## 6. IQR 기준 이상치 후보",
+            "이 결과는 확인할 값 후보이며, 그 자체로 데이터 오류를 뜻하지 않습니다.",
+            outlier_summary.to_markdown(index=True),
+        ])
+
+    categorical_summaries = summarize_categorical_columns(df)
+    if categorical_summaries:
+        category_lines = ["## 7. 범주형 컬럼 값별 분포"]
+        for column, distribution in categorical_summaries.items():
+            category_lines.extend([
+                f"### `{column}`",
+                distribution.to_markdown(index=True),
+            ])
+        sections.append(category_lines)
+
+    return sections
+
+
 def build_scan_report(
     df: pd.DataFrame,
     summary_df: pd.DataFrame,
@@ -218,6 +250,7 @@ def build_scan_report(
         _render_summary_table(summary_df),
         _render_signals_section(signals),
     ]
+    sections.extend(_render_detailed_eda_sections(df))
     return "\n\n".join("\n".join(sec) for sec in sections)
 
 
@@ -247,8 +280,11 @@ def quick_scan(
     title: str | None = None,
     save_path: str | Path | None = None,
     as_markdown_display: bool = True,
+    show_plots: bool = True,
+    max_categories: int = 12,
+    bins_by_column: dict | None = None,
 ) -> str:
-    """DataFrame 1개에 대해 요약 → 신호 감지 → 리포트 생성/저장/출력을 수행합니다."""
+    """DataFrame 1개를 상세 분석하고 리포트와 선택적 그래프를 표시합니다."""
     summary_df = summarize_columns(df, top_cat=top_cat)
     signals = detect_scan_signals(df, summary_df, high_null_pct=high_null_pct)
     report = build_scan_report(
@@ -266,6 +302,13 @@ def quick_scan(
         save_markdown_report(report, save_path)
 
     display_report(report, as_markdown=as_markdown_display)
+    if show_plots:
+        plot_discrete_distributions(
+            df,
+            bins_by_column=bins_by_column,
+            max_categories=max_categories,
+        )
+        plot_continuous_distributions(df)
     return report
 
 
@@ -278,8 +321,15 @@ def scan_directory(
     n_samples: int = 5,
     random_state: int = 42,
     as_markdown_display: bool = True,
+    show_plots: bool = False,
+    max_categories: int = 12,
+    bins_by_column: dict | None = None,
 ) -> None:
-    """폴더 내 대상 파일을 순회하며 스캔 리포트를 출력합니다 (report_dir 지정 시 저장)."""
+    """폴더 내 파일별 상세 리포트를 출력/저장합니다.
+
+    수치 통계, IQR 이상치 후보, 범주형 분포는 항상 포함합니다.
+    파일이 많을 때 그래프가 과도하게 늘어나지 않도록 그래프 표시는 기본적으로 꺼져 있습니다.
+    """
     raw_dir = Path(dir_path)
     file_names = list_raw_files(raw_dir, pattern=pattern)
 
@@ -303,6 +353,9 @@ def scan_directory(
             random_state=random_state,
             save_path=save_path,
             as_markdown_display=as_markdown_display,
+            show_plots=show_plots,
+            max_categories=max_categories,
+            bins_by_column=bins_by_column,
         )
 
 # =====================================================================
@@ -503,34 +556,16 @@ def explore_data(
     show_plots: bool = True,
     **scan_options,
 ) -> str:
-    """요약 리포트와 수치 통계, IQR 후보, 범주형 분포 및 그래프를 한 번에 표시합니다.
+    """상세 리포트와 선택적 그래프를 표시하는 편리한 별칭입니다.
 
     `scan_options`에는 `quick_scan()`이 받는 설정(예: `save_path`, `n_samples`)을
     전달할 수 있습니다. 반환값은 기존 `quick_scan()`과 같은 Markdown 리포트입니다.
     """
-    report = quick_scan(data, source_name=name, **scan_options)
-
-    numeric_summary = summarize_numeric_columns(data)
-    if not numeric_summary.empty:
-        from IPython.display import Markdown
-        _display_eda_item(Markdown("## 수치형 컬럼 기술 통계\n\n" + numeric_summary.to_markdown()))
-
-    outlier_summary = find_iqr_outlier_candidates(data)
-    if not outlier_summary.empty:
-        from IPython.display import Markdown
-        _display_eda_item(Markdown(
-            "## IQR 기준 이상치 후보\n\n"
-            "이 결과는 점검할 값 후보이며, 그 자체로 데이터 오류를 뜻하지 않습니다.\n\n"
-            + outlier_summary.to_markdown()
-        ))
-
-    categorical_summaries = summarize_categorical_columns(data)
-    if categorical_summaries:
-        from IPython.display import Markdown
-        for column, distribution in categorical_summaries.items():
-            _display_eda_item(Markdown(f"## `{column}` 값별 분포\n\n" + distribution.to_markdown()))
-
-    if show_plots:
-        plot_discrete_distributions(data, bins_by_column=bins_by_column, max_categories=max_categories)
-        plot_continuous_distributions(data)
-    return report
+    return quick_scan(
+        data,
+        source_name=name,
+        show_plots=show_plots,
+        max_categories=max_categories,
+        bins_by_column=bins_by_column,
+        **scan_options,
+    )
